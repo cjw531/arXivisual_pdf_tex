@@ -6,6 +6,8 @@ import logging
 import os
 import re
 import time
+import asyncio
+import random
 from pathlib import Path
 from typing import Any
 
@@ -80,9 +82,16 @@ def pipeline_reasoning_effort() -> str:
     return portable_reasoning_effort("AZURE_OPENAI_REASONING_EFFORT", "low")
 
 
+def _gemini_model() -> str:
+    return os.environ.get("GEMINI_MODEL", "gemini-3.8-flash")
+
+
 def _detect_provider() -> str:
     """Resolve the LLM provider from env: LLM_PROVIDER wins, else auto-detect."""
     explicit = os.environ.get("LLM_PROVIDER", "").strip().lower()
+    if explicit == "gemini":
+        _require_gemini_env()
+        return "gemini"
     if explicit == "azure":
         _require_azure_env()
         return "azure"
@@ -91,18 +100,24 @@ def _detect_provider() -> str:
         return "dedalus"
     if explicit:
         raise RuntimeError(
-            f"Unknown LLM_PROVIDER={explicit!r}. Use 'azure' or 'dedalus'."
+            f"Unknown LLM_PROVIDER={explicit!r}. Use 'gemini', 'azure', or 'dedalus'."
         )
 
+    if os.environ.get("GEMINI_API_KEY"):
+        return "gemini"
     if os.environ.get("AZURE_OPENAI_API_KEY") and os.environ.get("AZURE_OPENAI_ENDPOINT"):
         return "azure"
     if os.environ.get("DEDALUS_API_KEY"):
         return "dedalus"
     raise RuntimeError(
-        "No LLM provider configured. Set AZURE_OPENAI_API_KEY + AZURE_OPENAI_ENDPOINT "
-        "(Azure OpenAI, GPT-5 family) or DEDALUS_API_KEY (Dedalus)."
+        "No LLM provider configured. Set GEMINI_API_KEY, "
+        "AZURE_OPENAI_API_KEY + AZURE_OPENAI_ENDPOINT, or DEDALUS_API_KEY."
     )
 
+
+def _require_gemini_env() -> None:
+    if not os.environ.get("GEMINI_API_KEY"):
+        raise RuntimeError("LLM_PROVIDER=gemini but GEMINI_API_KEY is not set.")
 
 def _require_azure_env() -> None:
     missing = [
@@ -224,6 +239,128 @@ def _azure_request_kwargs(
     return kwargs
 
 
+
+# ---------------------------------------------------------------------------
+# Google Gemini (OpenAI-compatible endpoint) — with free-tier rate protection
+# ---------------------------------------------------------------------------
+
+_gemini_async_client = None
+_gemini_sync_client = None
+_last_gemini_call_ts: float = 0.0
+_gemini_async_lock = asyncio.Lock()
+
+
+def _gemini_base_url() -> str:
+    return os.environ.get(
+        "GEMINI_BASE_URL",
+        "https://generativelanguage.googleapis.com/v1beta/openai/",
+    )
+
+
+def _get_gemini_client():
+    global _gemini_async_client  # noqa: PLW0603 — lazy singleton cache
+    if _gemini_async_client is None:
+        _, AsyncOpenAI = _openai_classes()
+        _gemini_async_client = AsyncOpenAI(
+            base_url=_gemini_base_url(),
+            api_key=os.environ["GEMINI_API_KEY"],
+            timeout=300.0,
+        )
+    return _gemini_async_client
+
+
+def _get_gemini_sync_client():
+    global _gemini_sync_client  # noqa: PLW0603 — lazy singleton cache
+    if _gemini_sync_client is None:
+        OpenAI, _ = _openai_classes()
+        _gemini_sync_client = OpenAI(
+            base_url=_gemini_base_url(),
+            api_key=os.environ["GEMINI_API_KEY"],
+            timeout=300.0,
+        )
+    return _gemini_sync_client
+
+
+def _gemini_request_kwargs(
+    model: str,
+    prompt: str,
+    system_prompt: str,
+    max_tokens: int,
+    json_mode: bool = False,
+) -> dict:
+    messages = []
+    if system_prompt:
+        messages.append({"role": "system", "content": system_prompt})
+    messages.append({"role": "user", "content": prompt})
+    kwargs: dict = {
+        "model": model,
+        "messages": messages,
+        "max_tokens": max_tokens,
+    }
+    if json_mode:
+        kwargs["response_format"] = {"type": "json_object"}
+    return kwargs
+
+
+async def _call_gemini_async(kwargs: dict) -> str:
+    """Call Gemini async client with minimum request spacing and 429 backoff."""
+    global _last_gemini_call_ts
+    from openai import APIStatusError, RateLimitError
+
+    min_delay = float(os.environ.get("GEMINI_MIN_DELAY_SECONDS", "4.5"))
+    max_retries = int(os.environ.get("GEMINI_MAX_RETRIES", "5"))
+    client = _get_gemini_client()
+
+    for attempt in range(max_retries + 1):
+        async with _gemini_async_lock:
+            elapsed = time.monotonic() - _last_gemini_call_ts
+            if elapsed < min_delay:
+                await asyncio.sleep(min_delay - elapsed)
+            _last_gemini_call_ts = time.monotonic()
+
+        try:
+            resp = await client.chat.completions.create(**kwargs)
+            return resp.choices[0].message.content or ""
+        except (RateLimitError, APIStatusError) as exc:
+            status = getattr(exc, "status_code", None)
+            is_retryable = isinstance(exc, RateLimitError) or status in (429, 500, 503)
+            if not is_retryable or attempt == max_retries:
+                raise
+            backoff = (2 ** (attempt + 3)) + random.uniform(0.5, 2.0)
+            logger.warning("[LLM] Gemini HTTP %s. Retrying in %.1fs...", status, backoff)
+            await asyncio.sleep(backoff)
+    return ""
+
+
+def _call_gemini_sync(kwargs: dict) -> str:
+    """Call Gemini sync client with minimum request spacing and 429 backoff."""
+    global _last_gemini_call_ts
+    from openai import APIStatusError, RateLimitError
+
+    min_delay = float(os.environ.get("GEMINI_MIN_DELAY_SECONDS", "4.5"))
+    max_retries = int(os.environ.get("GEMINI_MAX_RETRIES", "5"))
+    client = _get_gemini_sync_client()
+
+    for attempt in range(max_retries + 1):
+        elapsed = time.monotonic() - _last_gemini_call_ts
+        if elapsed < min_delay:
+            time.sleep(min_delay - elapsed)
+        _last_gemini_call_ts = time.monotonic()
+
+        try:
+            resp = client.chat.completions.create(**kwargs)
+            return resp.choices[0].message.content or ""
+        except (RateLimitError, APIStatusError) as exc:
+            status = getattr(exc, "status_code", None)
+            is_retryable = isinstance(exc, RateLimitError) or status in (429, 500, 503)
+            if not is_retryable or attempt == max_retries:
+                raise
+            backoff = (2 ** (attempt + 3)) + random.uniform(0.5, 2.0)
+            logger.warning("[LLM] Gemini HTTP %s. Retrying in %.1fs...", status, backoff)
+            time.sleep(backoff)
+    return ""
+
+
 # ---------------------------------------------------------------------------
 # Dedalus (legacy fallback)
 # ---------------------------------------------------------------------------
@@ -259,7 +396,10 @@ def get_model_name(model: str | None = None) -> str:
     """Get the model name for the active provider."""
     if model:
         return model
-    if get_provider() == "azure":
+    provider = get_provider()
+    if provider == "gemini":
+        return _gemini_model()
+    if provider == "azure":
         return _azure_deployment()
     return DEFAULT_DEDALUS_MODEL
 
@@ -294,6 +434,24 @@ async def call_llm(
     provider = get_provider()
     input_words = len(prompt.split())
     t0 = time.monotonic()
+
+    if provider == "gemini":
+        # Always route to the configured Gemini model (ignore legacy claude/gpt defaults)
+        resolved = _gemini_model()
+        logger.info(f"[LLM] Calling gemini/{resolved} ({input_words} input words, max_tokens={max_tokens})")
+        try:
+            kwargs = _with_trace_name(
+                _gemini_request_kwargs(resolved, prompt, system_prompt, max_tokens, json_mode),
+                name,
+            )
+            output = await _call_gemini_async(kwargs)
+            elapsed = time.monotonic() - t0
+            logger.info(f"[LLM] gemini/{resolved} responded in {elapsed:.1f}s ({len(output.split())} output words)")
+            return output
+        except Exception as e:
+            elapsed = time.monotonic() - t0
+            logger.error(f"[LLM] gemini/{resolved} FAILED after {elapsed:.1f}s: {type(e).__name__}: {e}")
+            raise
 
     if provider == "azure":
         resolved = _azure_model(model)
@@ -351,6 +509,14 @@ def call_llm_sync(
     """Synchronous LLM call routed through the configured provider (see call_llm)."""
     provider = get_provider()
 
+    if provider == "gemini":
+        resolved = _gemini_model()
+        kwargs = _with_trace_name(
+            _gemini_request_kwargs(resolved, prompt, system_prompt, max_tokens, json_mode),
+            name,
+        )
+        return _call_gemini_sync(kwargs)
+    
     if provider == "azure":
         resolved = _azure_model(model)
         client = _get_azure_sync_client()
@@ -477,7 +643,9 @@ class BaseAgent:
         self.client = _get_client()
 
         # Log active provider
-        if self._provider == "azure":
+        if self._provider == "gemini":
+            print(f"✨ Gemini API → {_gemini_model()}")
+        elif self._provider == "azure":
             print(f"☁️  Azure OpenAI → {_azure_model(self.model)}")
         else:
             print(f"🔮 Dedalus SDK → anthropic/{self.model}")

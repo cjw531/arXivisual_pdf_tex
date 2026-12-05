@@ -70,10 +70,16 @@ logger = logging.getLogger(__name__)
 
 
 # Core configuration
-MAX_VISUALIZATIONS = 5
+# CONCURRENT_ANALYSIS = True
+# CONCURRENT_GENERATION = True
+# MAX_VISUALIZATIONS = 5
+
+# Reduced for Google Gemini free API calls
+CONCURRENT_ANALYSIS = False
+CONCURRENT_GENERATION = False
+MAX_VISUALIZATIONS = 2
+
 MAX_RETRIES = 3
-CONCURRENT_ANALYSIS = True
-CONCURRENT_GENERATION = True
 ENABLE_SPATIAL_VALIDATION = True
 
 # Skip local render testing when rendering is offloaded to Modal —

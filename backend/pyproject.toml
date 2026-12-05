@@ -15,8 +15,8 @@ dependencies = [
     "asyncio-throttle>=1.0.0",
     # Database / jobs
     "sqlalchemy>=2.0.0",
-    "aiosqlite>=0.19.0",  # For local SQLite development
-    "asyncpg>=0.29.0",     # For PostgreSQL (Neon, Supabase, Railway, etc.)
+    "aiosqlite>=0.19.0", # For local SQLite development
+    "asyncpg>=0.29.0", # For PostgreSQL (Neon, Supabase, Railway, etc.)
     "greenlet>=3.0.0",
     # Ingestion (Team 1)
     "arxiv>=2.0.0",
@@ -41,6 +41,7 @@ dependencies = [
     "temporalio>=1.32.0",
     "posthog>=7.48.0",
     "azure-monitor-opentelemetry>=1.8.10",
+    "python-multipart>=0.0.34",
 ]
 
 [project.optional-dependencies]

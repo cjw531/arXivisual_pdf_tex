@@ -377,3 +377,32 @@ export function sendVideoFeedback(
 export function sendSiteFeedback(comment: string): Promise<void> {
   return postFeedback({ kind: "site", comment });
 }
+
+// frontend/lib/api.ts
+
+export interface UploadPaperResponse {
+  job_id: string;
+  paper_id: string;
+  status: string;
+}
+
+export async function uploadLocalPaper(
+  file: File
+): Promise<UploadPaperResponse> {
+  const formData = new FormData();
+  formData.append("file", file);
+
+  const response = await fetch(`${API_BASE}/api/upload`, {
+    method: "POST",
+    body: formData,
+  });
+
+  if (!response.ok) {
+    const errorBody = await response.json().catch(() => ({}));
+    throw new Error(
+      errorBody.detail || `Upload failed with status ${response.status}`
+    );
+  }
+
+  return response.json();
+}

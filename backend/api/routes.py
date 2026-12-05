@@ -11,6 +11,7 @@ import os
 import re
 import uuid
 from datetime import datetime, timedelta
+from pathlib import Path
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse
@@ -497,6 +498,66 @@ async def get_paper(arxiv_id: str, db: AsyncSession = Depends(get_db)):
         status_code=404,
         detail=f"Paper '{arxiv_id}' not found. Try processing it first with POST /api/process"
     )
+
+from fastapi import File, UploadFile
+from ingestion.local_upload import ingest_uploaded_file
+
+
+@router.post("/upload")
+async def upload_local_paper(
+    background_tasks: BackgroundTasks,
+    file: UploadFile = File(...),
+    db: AsyncSession = Depends(get_db),
+):
+    """Accept a local .pdf, .tex, or .zip file and enqueue visualization generation."""
+    allowed_exts = {".pdf", ".tex", ".zip"}
+    filename = file.filename or "paper.pdf"
+    ext = Path(filename).suffix.lower()
+    if ext not in allowed_exts:
+        raise HTTPException(
+            status_code=400,
+            detail="Only .pdf, .tex, and .zip files are supported.",
+        )
+
+    file_bytes = await file.read()
+    try:
+        paper_id, parsed_data = ingest_uploaded_file(file_bytes, filename)
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=f"Failed to parse file: {exc}")
+
+    # 1. Persist paper & sections only if this exact file hasn't been uploaded before
+    if not await queries.paper_exists(db, paper_id):
+        await queries.create_paper(
+            db,
+            arxiv_id=paper_id,
+            title=parsed_data["title"],
+            authors=[],
+            abstract=parsed_data.get("abstract", ""),
+            pdf_url=f"local://{filename}",
+            html_url=None,
+        )
+
+        for idx, sec in enumerate(parsed_data.get("sections", [])):
+            await queries.create_section(
+                db,
+                section_id=f"{paper_id}-sec-{idx + 1}",
+                paper_id=paper_id,
+                title=sec["title"],
+                content=sec["content"],
+                level=sec.get("level", 1),
+                order_index=idx,
+                equations=sec.get("equations", []),
+                figures=sec.get("figures", []),
+                tables=sec.get("tables", []),
+            )
+
+    # 2. Create a queued job row and link paper_id
+    job_id = await queries.create_job(db, paper_id)
+
+    # 3. Hand off to the existing background worker (skips arXiv fetch automatically)
+    background_tasks.add_task(process_paper_job, job_id, paper_id)
+
+    return {"job_id": job_id, "paper_id": paper_id, "status": "queued"}
 
 
 @router.get("/papers", response_model=PaperListResponse)

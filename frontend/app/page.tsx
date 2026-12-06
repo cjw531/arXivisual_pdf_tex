@@ -8,6 +8,7 @@ import { PlaceholdersAndVanishInput } from "@/components/ui/placeholders-and-van
 import { MosaicBackground } from "@/components/ui/mosaic-background";
 import { ShardField } from "@/components/ui/glass-shard";
 import { GlassCard } from "@/components/ui/glass-card";
+import LocalPaperUpload from "@/components/LocalPaperUpload";
 
 function extractArxivId(inputRaw: string): string | null {
   const input = inputRaw.trim();
@@ -38,6 +39,7 @@ const placeholders = [
 
 export default function Home() {
   const router = useRouter();
+  const [mode, setMode] = useState<"arxiv" | "upload">("arxiv");
   const [value, setValue] = useState("");
   const [touched, setTouched] = useState(false);
 
@@ -92,7 +94,7 @@ export default function Home() {
               transition={{ duration: 0.6, delay: 0.5 }}
               className="text-lg sm:text-xl text-white/40 max-w-2xl mx-auto leading-relaxed font-light"
             >
-              Paste any arXiv paper. Watch as it turns complex papers
+              Paste any arXiv paper or upload a local file. Watch as it turns complex papers
               into digestible and <span className="text-white/60 font-medium">visually</span> appealing video explanations.
             </motion.p>
 
@@ -103,74 +105,108 @@ export default function Home() {
               transition={{ duration: 0.6, delay: 0.8 }}
               className="mt-10 max-w-xl mx-auto"
             >
-              <div className="relative">
-                {/* Decorative brackets */}
-                <div className="absolute -left-4 top-1/2 -translate-y-1/2 text-3xl text-white/10 font-light select-none hidden sm:block">
-                  [
-                </div>
-                <div className="absolute -right-4 top-1/2 -translate-y-1/2 text-3xl text-white/10 font-light select-none hidden sm:block">
-                  ]
-                </div>
-
-                <PlaceholdersAndVanishInput
-                  placeholders={placeholders}
-                  value={value}
-                  onChange={(e) => {
-                    setValue(e.target.value);
-                    setTouched(true);
-                  }}
-                  onSubmit={onSubmit}
-                  disabled={!canSubmit && touched && value.length > 0}
-                />
+              {/* Mode toggle */}
+              <div className="mb-6 flex justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setMode("arxiv")}
+                  className={`rounded-lg px-4 py-1.5 text-sm font-medium transition ${
+                    mode === "arxiv"
+                      ? "bg-white text-black"
+                      : "bg-white/[0.06] text-white/50 hover:text-white/80 border border-white/[0.08]"
+                  }`}
+                >
+                  arXiv Link
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMode("upload")}
+                  className={`rounded-lg px-4 py-1.5 text-sm font-medium transition ${
+                    mode === "upload"
+                      ? "bg-white text-black"
+                      : "bg-white/[0.06] text-white/50 hover:text-white/80 border border-white/[0.08]"
+                  }`}
+                >
+                  Upload PDF / .tex / .zip
+                </button>
               </div>
 
-              {/* Status feedback */}
+              {mode === "arxiv" ? (
+                <>
+                  <div className="relative">
+                    {/* Decorative brackets */}
+                    <div className="absolute -left-4 top-1/2 -translate-y-1/2 text-3xl text-white/10 font-light select-none hidden sm:block">
+                      [
+                    </div>
+                    <div className="absolute -right-4 top-1/2 -translate-y-1/2 text-3xl text-white/10 font-light select-none hidden sm:block">
+                      ]
+                    </div>
+
+                    <PlaceholdersAndVanishInput
+                      placeholders={placeholders}
+                      value={value}
+                      onChange={(e) => {
+                        setValue(e.target.value);
+                        setTouched(true);
+                      }}
+                      onSubmit={onSubmit}
+                      disabled={!canSubmit && touched && value.length > 0}
+                    />
+                  </div>
+
+                  {/* Status feedback */}
+                  <motion.div
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 1 }}
+                    transition={{ delay: 1.0 }}
+                    className="mt-4 h-6 text-sm"
+                  >
+                    {parsedId ? (
+                      <span className="text-[#7dd19b] flex items-center justify-center gap-2">
+                        <span className="text-lg">✓</span>
+                        <span>Detected:{" "}</span>
+                        <span className="font-mono bg-[#7dd19b]/10 px-2 py-0.5 rounded">{parsedId}</span>
+                      </span>
+                    ) : touched && value ? (
+                      <span className="text-[#f27066]">
+                        Enter a valid arXiv URL or paper ID
+                      </span>
+                    ) : null}
+                  </motion.div>
+                </>
+              ) : (
+                <LocalPaperUpload />
+              )}
+            </motion.div>
+
+            {/* Quick Examples (shown only in arXiv mode) */}
+            {mode === "arxiv" && (
               <motion.div
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
-                transition={{ delay: 1.0 }}
-                className="mt-4 h-6 text-sm"
+                transition={{ duration: 0.6, delay: 1.2 }}
+                className="mt-8 flex flex-wrap items-center justify-center gap-3"
               >
-                {parsedId ? (
-                  <span className="text-[#7dd19b] flex items-center justify-center gap-2">
-                    <span className="text-lg">✓</span>
-                    <span>Detected:{" "}</span>
-                    <span className="font-mono bg-[#7dd19b]/10 px-2 py-0.5 rounded">{parsedId}</span>
-                  </span>
-                ) : touched && value ? (
-                  <span className="text-[#f27066]">
-                    Enter a valid arXiv URL or paper ID
-                  </span>
-                ) : null}
+                <span className="text-sm text-white/30">Try these:</span>
+                {[
+                  { id: "1706.03762", label: "Transformers", icon: "◇" },
+                  { id: "2005.14165", label: "GPT-3", icon: "◈" },
+                  { id: "2303.08774", label: "GPT-4", icon: "◆" },
+                ].map((example) => (
+                  <motion.button
+                    key={example.id}
+                    whileHover={{ scale: 1.05, y: -2 }}
+                    whileTap={{ scale: 0.98 }}
+                    onClick={() => setValue(example.id)}
+                    className="group rounded-xl bg-white/[0.04] px-4 py-2.5 text-sm border border-white/[0.08] transition-all hover:bg-white/[0.07] hover:border-white/[0.14]"
+                  >
+                    <span className="text-white/40 mr-2">{example.icon}</span>
+                    <span className="text-white/60 font-mono">{example.id}</span>
+                    <span className="text-white/30 ml-2">({example.label})</span>
+                  </motion.button>
+                ))}
               </motion.div>
-            </motion.div>
-
-            {/* Quick Examples */}
-            <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              transition={{ duration: 0.6, delay: 1.2 }}
-              className="mt-8 flex flex-wrap items-center justify-center gap-3"
-            >
-              <span className="text-sm text-white/30">Try these:</span>
-              {[
-                { id: "1706.03762", label: "Transformers", icon: "◇" },
-                { id: "2005.14165", label: "GPT-3", icon: "◈" },
-                { id: "2303.08774", label: "GPT-4", icon: "◆" },
-              ].map((example) => (
-                <motion.button
-                  key={example.id}
-                  whileHover={{ scale: 1.05, y: -2 }}
-                  whileTap={{ scale: 0.98 }}
-                  onClick={() => setValue(example.id)}
-                  className="group rounded-xl bg-white/[0.04] px-4 py-2.5 text-sm border border-white/[0.08] transition-all hover:bg-white/[0.07] hover:border-white/[0.14]"
-                >
-                  <span className="text-white/40 mr-2">{example.icon}</span>
-                  <span className="text-white/60 font-mono">{example.id}</span>
-                  <span className="text-white/30 ml-2">({example.label})</span>
-                </motion.button>
-              ))}
-            </motion.div>
+            )}
           </div>
         </section>
 
